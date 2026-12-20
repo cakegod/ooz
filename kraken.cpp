@@ -501,6 +501,7 @@ KrakenDecoder *Kraken_Create() {
   size_t scratch_size = 0x6C000;
   size_t memory_needed = sizeof(KrakenDecoder) + scratch_size;
   KrakenDecoder *dec = (KrakenDecoder*)MallocAligned(memory_needed, 16);
+  if (!dec) return NULL;
   memset(dec, 0, sizeof(KrakenDecoder));
   dec->scratch_size = scratch_size;
   dec->scratch = (byte*)(dec + 1);
@@ -1340,7 +1341,7 @@ int Kraken_DecodeBytes_Type12(const byte *src, size_t src_size, byte *output, in
   return (int)src_size;
 }
 
-static uint32 bitmasks[32] = {
+static const uint32 bitmasks[32] = {
   0x1, 0x3, 0x7, 0xf, 0x1f, 0x3f, 0x7f, 0xff,
   0x1ff, 0x3ff, 0x7ff, 0xfff, 0x1fff, 0x3fff, 0x7fff, 0xffff,
   0x1ffff, 0x3ffff, 0x7ffff, 0xfffff, 0x1fffff, 0x3fffff, 0x7fffff,
@@ -4171,6 +4172,7 @@ bool Kraken_DecodeStep(struct KrakenDecoder *dec,
 
 int Kraken_Decompress(const byte *src, size_t src_len, byte *dst, size_t dst_len) {
   KrakenDecoder *dec = Kraken_Create();
+  if (!dec) return -1;
   int offset = 0;
   while (dst_len != 0) {
     if (!Kraken_DecodeStep(dec, dst, offset, dst_len, src, src_len))
