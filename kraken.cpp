@@ -19,6 +19,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "stdafx.h"
 #include <sys/stat.h>
 
+// Compressed streams and variable-length output fields have byte alignment.
+template <typename T>
+static inline T LoadUnaligned(const void *src) {
+  T value;
+  memcpy(&value, src, sizeof(value));
+  return value;
+}
+
+template <typename T>
+static inline void StoreUnaligned(void *dst, T value) {
+  memcpy(dst, &value, sizeof(value));
+}
+
 #if defined _WIN32 || defined __CYGWIN__
 #ifdef OOZ_DYNAMIC
 #ifdef OOZ_BUILD_DLL
@@ -152,7 +165,7 @@ typedef struct MermaidLzTable {
   const byte *lit_stream, *lit_stream_end;
 
   // Near offsets
-  const uint16 *off16_stream, *off16_stream_end;
+  const byte *off16_stream, *off16_stream_end;
 
   // Far offsets for current chunk
   uint32 *off32_stream, *off32_stream_end;
@@ -542,7 +555,7 @@ const byte *Kraken_ParseQuantumHeader(KrakenQuantumHeader *hdr, const byte *p, b
 }
 
 const byte *LZNA_ParseWholeMatchInfo(const byte *p, uint32 *dist) {
-  uint32 v = _byteswap_ushort(*(uint16*)p);
+  uint32 v = _byteswap_ushort(LoadUnaligned<uint16>(p));
 
   if (v < 0x8000) {
     uint32 x = 0, b, pos = 0;
@@ -673,13 +686,13 @@ bool Kraken_DecodeBytesCore(HuffReader *hr, HuffRevLut *lut) {
     src_end -= 4;
 
     while (dst < dst_end && src <= src_mid && src_mid <= src_end) {
-      src_bits |= *(uint32*)src << src_bitpos;
+      src_bits |= LoadUnaligned<uint32>(src) << src_bitpos;
       src += (31 - src_bitpos) >> 3;
 
-      src_end_bits |= _byteswap_ulong(*(uint32*)src_end) << src_end_bitpos;
+      src_end_bits |= _byteswap_ulong(LoadUnaligned<uint32>(src_end)) << src_end_bitpos;
       src_end -= (31 - src_end_bitpos) >> 3;
 
-      src_mid_bits |= *(uint32*)src_mid << src_mid_bitpos;
+      src_mid_bits |= LoadUnaligned<uint32>(src_mid) << src_mid_bitpos;
       src_mid += (31 - src_mid_bitpos) >> 3;
 
       src_bitpos |= 0x18;
@@ -742,7 +755,7 @@ bool Kraken_DecodeBytesCore(HuffReader *hr, HuffRevLut *lut) {
       if (src_mid - src == 1)
         src_bits |= *src << src_bitpos;
     } else {
-      src_bits |= *(uint16 *)src << src_bitpos;
+      src_bits |= LoadUnaligned<uint16>(src) << src_bitpos;
     }
     k = src_bits & 0x7FF;
     n = lut->bits2len[k];
@@ -759,9 +772,9 @@ bool Kraken_DecodeBytesCore(HuffReader *hr, HuffRevLut *lut) {
           src_mid_bits |= *src_mid << src_mid_bitpos;
         }
       } else {
-        unsigned int v = *(uint16*)(src_end - 2);
+        unsigned int v = LoadUnaligned<uint16>(src_end - 2);
         src_end_bits |= (((v >> 8) | (v << 8)) & 0xffff) << src_end_bitpos;
-        src_mid_bits |= *(uint16*)src_mid << src_mid_bitpos;
+        src_mid_bits |= LoadUnaligned<uint16>(src_mid) << src_mid_bitpos;
       }
       n = lut->bits2len[src_end_bits & 0x7FF];
       *dst++ = lut->bits2sym[src_end_bits & 0x7FF];
@@ -946,8 +959,8 @@ bool DecodeGolombRiceLengths(uint8 *dst, size_t size, BitReader2 *br) {
       count += 8;
     } else {
       uint32 x = kRiceCodeBits2Value[v];
-      *(uint32*)&dst[0] = count + (x & 0x0f0f0f0f);
-      *(uint32*)&dst[4] = (x >> 4) & 0x0f0f0f0f;
+      StoreUnaligned<uint32>(&dst[0], count + (x & 0x0f0f0f0f));
+      StoreUnaligned<uint32>(&dst[4], (x >> 4) & 0x0f0f0f0f);
       dst += kRiceCodeBits2Len[v];
       if (dst >= dst_end)
         break;
@@ -991,31 +1004,31 @@ bool DecodeGolombRiceBits(uint8 *dst, uint size, uint bitcount, BitReader2 *br) 
   br->bitpos = bits_required & 7;
 
   // todo. handle r/w outside of range
-  uint64 bak = *(uint64*)dst_end;
+  uint64 bak = LoadUnaligned<uint64>(dst_end);
 
   if (bitcount < 2) {
     assert(bitcount == 1);
     do {
       // Read the next byte
-      uint64 bits = (uint8)(_byteswap_ulong(*(uint32*)p) >> (24 - bitpos));
+      uint64 bits = (uint8)(_byteswap_ulong(LoadUnaligned<uint32>(p)) >> (24 - bitpos));
       p += 1;
       // Expand each bit into each byte of the uint64.
       bits = (bits | (bits << 28)) & 0xF0000000Full;
       bits = (bits | (bits << 14)) & 0x3000300030003ull;
       bits = (bits | (bits <<  7)) & 0x0101010101010101ull;
-      *(uint64*)dst = *(uint64*)dst * 2 + _byteswap_uint64(bits);
+      StoreUnaligned<uint64>(dst, LoadUnaligned<uint64>(dst) * 2 + _byteswap_uint64(bits));
       dst += 8;
     } while (dst < dst_end);
   } else if (bitcount == 2) {
     do {
       // Read the next 2 bytes
-      uint64 bits = (uint16)(_byteswap_ulong(*(uint32*)p) >> (16 - bitpos));
+      uint64 bits = (uint16)(_byteswap_ulong(LoadUnaligned<uint32>(p)) >> (16 - bitpos));
       p += 2;
       // Expand each bit into each byte of the uint64.
       bits = (bits | (bits << 24)) & 0xFF000000FFull;
       bits = (bits | (bits << 12)) & 0xF000F000F000Full;
       bits = (bits | (bits << 6)) & 0x0303030303030303ull;
-      *(uint64*)dst = *(uint64*)dst * 4 + _byteswap_uint64(bits);
+      StoreUnaligned<uint64>(dst, LoadUnaligned<uint64>(dst) * 4 + _byteswap_uint64(bits));
       dst += 8;
     } while (dst < dst_end);
 
@@ -1023,17 +1036,17 @@ bool DecodeGolombRiceBits(uint8 *dst, uint size, uint bitcount, BitReader2 *br) 
     assert(bitcount == 3);
     do {
       // Read the next 3 bytes
-      uint64 bits = (_byteswap_ulong(*(uint32*)p) >> (8 - bitpos)) & 0xffffff;
+      uint64 bits = (_byteswap_ulong(LoadUnaligned<uint32>(p)) >> (8 - bitpos)) & 0xffffff;
       p += 3;
       // Expand each bit into each byte of the uint64.
       bits = (bits | (bits << 20)) & 0xFFF00000FFFull;
       bits = (bits | (bits << 10)) & 0x3F003F003F003Full;
       bits = (bits | (bits << 5)) & 0x0707070707070707ull;
-      *(uint64*)dst = *(uint64*)dst * 8 + _byteswap_uint64(bits);
+      StoreUnaligned<uint64>(dst, LoadUnaligned<uint64>(dst) * 8 + _byteswap_uint64(bits));
       dst += 8;
     } while (dst < dst_end);
   }
-  *(uint64*)dst_end = bak;
+  StoreUnaligned<uint64>(dst_end, bak);
   return true;
 }
 
@@ -1263,7 +1276,7 @@ int Kraken_DecodeBytes_Type12(const byte *src, size_t src_size, byte *output, in
   if (type == 1) {
     if (src + 3 > src_end)
       return -1;
-    split_mid = *(uint16*)src;
+    split_mid = LoadUnaligned<uint16>(src);
     src += 2;
     hr.output = output;
     hr.output_end = output + output_size;
@@ -1283,16 +1296,16 @@ int Kraken_DecodeBytes_Type12(const byte *src, size_t src_size, byte *output, in
       return -1;
 
     half_output_size = (output_size + 1) >> 1;
-    split_mid = *(uint32*)src & 0xFFFFFF;
+    split_mid = LoadUnaligned<uint32>(src) & 0xFFFFFF;
     src += 3;
     if (split_mid > (src_end - src))
       return -1;
     src_mid = src + split_mid;
-    split_left = *(uint16*)src;
+    split_left = LoadUnaligned<uint16>(src);
     src += 2;
     if (src_mid - src < split_left + 2 || src_end - src_mid < 3)
       return -1;
-    split_right = *(uint16*)src_mid;
+    split_right = LoadUnaligned<uint16>(src_mid);
     if (src_end - (src_mid + 2) < split_right + 2)
       return -1;
 
@@ -1395,7 +1408,7 @@ int Kraken_DecodeMultiArray(const uint8 *src, const uint8 *src_end,
   if (src_end - src < 3)
     return -1;
   
-  int Q = *(uint16*)src;
+  int Q = LoadUnaligned<uint16>(src);
   src += 2;
 
   int out_size;
@@ -1476,7 +1489,7 @@ int Kraken_DecodeMultiArray(const uint8 *src, const uint8 *src_end,
 
   int i;
   for (i = 0; i + 2 <= num_lens; i += 2) {
-    bits_f |= _byteswap_ulong(*(uint32*)f) >> (24 - bitpos_f);
+    bits_f |= _byteswap_ulong(LoadUnaligned<uint32>(f)) >> (24 - bitpos_f);
     f += (bitpos_f + 7) >> 3;
 
     bits_b |= ((uint32*)b)[-1] >> (24 - bitpos_b);
@@ -1503,7 +1516,7 @@ int Kraken_DecodeMultiArray(const uint8 *src, const uint8 *src_end,
 
   // read final one since above loop reads 2
   if (i < num_lens) {
-    bits_f |= _byteswap_ulong(*(uint32*)f) >> (24 - bitpos_f);
+    bits_f |= _byteswap_ulong(LoadUnaligned<uint32>(f)) >> (24 - bitpos_f);
     int numbits_f = interval_lenlog2[i];
     bits_f = _rotl(bits_f | 1, numbits_f);
     int value_f = bits_f & bitmasks[numbits_f];
@@ -1629,7 +1642,7 @@ int Krak_DecodeRLE(const byte *src, size_t src_size, byte *dst, int dst_size, ui
       memset(dst, rle_byte, bytes_to_rle);
       dst += bytes_to_rle;
     } else if (cmd >= 0x10) {
-      uint32 data = *(uint16*)(cmd_ptr_end - 2) - 4096;
+      uint32 data = LoadUnaligned<uint16>(cmd_ptr_end - 2) - 4096;
       cmd_ptr_end -= 2;
       uint32 bytes_to_copy = data & 0x3F;
       uint32 bytes_to_rle = data >> 6;
@@ -1644,14 +1657,14 @@ int Krak_DecodeRLE(const byte *src, size_t src_size, byte *dst, int dst_size, ui
       rle_byte = *cmd_ptr++;
       cmd_ptr_end--;
     } else if (cmd >= 9) {
-      uint32 bytes_to_rle = (*(uint16*)(cmd_ptr_end - 2) - 0x8ff) * 128;
+      uint32 bytes_to_rle = (LoadUnaligned<uint16>(cmd_ptr_end - 2) - 0x8ff) * 128;
       cmd_ptr_end -= 2;
       if (dst_end - dst < bytes_to_rle)
         return -1;
       memset(dst, rle_byte, bytes_to_rle);
       dst += bytes_to_rle;
     } else {
-      uint32 bytes_to_copy = (*(uint16*)(cmd_ptr_end - 2) - 511) * 64;
+      uint32 bytes_to_copy = (LoadUnaligned<uint16>(cmd_ptr_end - 2) - 511) * 64;
       cmd_ptr_end -= 2;
       if (cmd_ptr_end - cmd_ptr < bytes_to_copy || dst_end - dst < bytes_to_copy)
         return -1;
@@ -1950,7 +1963,7 @@ bool Tans_Decode(TansDecoderParams *params) {
     return false;
 
 #define TANS_FORWARD_BITS()                     \
-    bits_f |= *(uint32 *)ptr_f << bitpos_f;     \
+    bits_f |= LoadUnaligned<uint32>(ptr_f) << bitpos_f;     \
     ptr_f += (31 - bitpos_f) >> 3;              \
     bitpos_f |= 24;
 
@@ -2055,9 +2068,9 @@ int Krak_DecodeTans(const byte *src, size_t src_size, byte *dst, int dst_size, u
 
   // Read out the initial state
   uint32 L_mask = (1 << L_bits) - 1;
-  uint32 bits_f = *(uint32*)src;
+  uint32 bits_f = LoadUnaligned<uint32>(src);
   src += 4;
-  uint32 bits_b = _byteswap_ulong(*(uint32*)(src_end - 4));
+  uint32 bits_b = _byteswap_ulong(LoadUnaligned<uint32>(src_end - 4));
   src_end -= 4;
   uint32 bitpos_f = 32, bitpos_b = 32;
 
@@ -2074,7 +2087,7 @@ int Krak_DecodeTans(const byte *src, size_t src_size, byte *dst, int dst_size, u
   bits_b >>= L_bits, bitpos_b -= L_bits;
 
   // Refill more bits
-  bits_f |= *(uint32 *)src << bitpos_f;
+  bits_f |= LoadUnaligned<uint32>(src) << bitpos_f;
   src += (31 - bitpos_f) >> 3;
   bitpos_f |= 24;
 
@@ -3509,7 +3522,7 @@ bool Mermaid_ReadLzTable(int mode,
   } else {
     if (src_end - src < 2)
       return false;
-    lz->cmd_stream_2_offs = *(uint16*)src;
+    lz->cmd_stream_2_offs = LoadUnaligned<uint16>(src);
     src += 2;
     if (lz->cmd_stream_2_offs > lz->cmd_stream_2_offs_end)
       return false;
@@ -3518,7 +3531,7 @@ bool Mermaid_ReadLzTable(int mode,
   if (src_end - src < 2)
     return false;
 
-  int off16_count = *(uint16*)src;
+  int off16_count = LoadUnaligned<uint16>(src);
   if (off16_count == 0xffff) {
     // off16 is entropy coded
     uint8 *off16_lo, *off16_hi;
@@ -3541,16 +3554,16 @@ bool Mermaid_ReadLzTable(int mode,
     if (off16_lo_count != off16_hi_count)
       return false;
     scratch = ALIGN_POINTER(scratch, 2);
-    lz->off16_stream = (uint16*)scratch;
+    lz->off16_stream = scratch;
     if (scratch + off16_lo_count * 2 > scratch_end)
       return false;
     scratch += off16_lo_count * 2;
-    lz->off16_stream_end = (uint16*)scratch;
+    lz->off16_stream_end = scratch;
     Mermaid_CombineOffs16((uint16*)lz->off16_stream, off16_lo_count, off16_lo, off16_hi);
   } else {
-    lz->off16_stream = (uint16*)(src + 2);
+    lz->off16_stream = (src + 2);
     src += 2 + off16_count * 2;
-    lz->off16_stream_end = (uint16*)src;
+    lz->off16_stream_end = src;
   }
 
   if (src_end - src < 3)
@@ -3564,13 +3577,13 @@ bool Mermaid_ReadLzTable(int mode,
     if (off32_size_1 == 4095) {
       if (src_end - src < 2)
         return false;
-      off32_size_1 = *(uint16*)src;
+      off32_size_1 = LoadUnaligned<uint16>(src);
       src += 2;
     }
     if (off32_size_2 == 4095) {
       if (src_end - src < 2)
         return false;
-      off32_size_2 = *(uint16*)src;
+      off32_size_2 = LoadUnaligned<uint16>(src);
       src += 2;
     }
     lz->off32_size_1 = off32_size_1;
@@ -3584,19 +3597,13 @@ bool Mermaid_ReadLzTable(int mode,
     lz->off32_stream_1 = (uint32*)scratch;
     scratch += off32_size_1 * 4;
     // store dummy bytes after for prefetcher.
-    ((uint64*)scratch)[0] = 0;
-    ((uint64*)scratch)[1] = 0;
-    ((uint64*)scratch)[2] = 0;
-    ((uint64*)scratch)[3] = 0;
+    memset(scratch, 0, 32);
     scratch += 32;
 
     lz->off32_stream_2 = (uint32*)scratch;
     scratch += off32_size_2 * 4;
     // store dummy bytes after for prefetcher.
-    ((uint64*)scratch)[0] = 0;
-    ((uint64*)scratch)[1] = 0;
-    ((uint64*)scratch)[2] = 0;
-    ((uint64*)scratch)[3] = 0;
+    memset(scratch, 0, 32);
     scratch += 32;
 
     n = Mermaid_DecodeFarOffsets(src, src_end, lz->off32_stream_1, lz->off32_size_1, offset);
@@ -3616,10 +3623,7 @@ bool Mermaid_ReadLzTable(int mode,
     lz->off32_stream_1 = (uint32*)scratch;
     lz->off32_stream_2 = (uint32*)scratch;
     // store dummy bytes after for prefetcher.
-    ((uint64*)scratch)[0] = 0;
-    ((uint64*)scratch)[1] = 0;
-    ((uint64*)scratch)[2] = 0;
-    ((uint64*)scratch)[3] = 0;
+    memset(scratch, 0, 32);
   }
   lz->length_stream = src;
   return true;
@@ -3633,8 +3637,8 @@ const byte *Mermaid_Mode0(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
   const byte *length_stream = lz->length_stream;
   const byte *lit_stream = lz->lit_stream;
   const byte *lit_stream_end = lz->lit_stream_end;
-  const uint16 *off16_stream = lz->off16_stream;
-  const uint16 *off16_stream_end = lz->off16_stream_end;
+  const byte *off16_stream = lz->off16_stream;
+  const byte *off16_stream_end = lz->off16_stream_end;
   const uint32 *off32_stream = lz->off32_stream;
   const uint32 *off32_stream_end = lz->off32_stream_end;
   intptr_t recent_offs = *saved_dist;
@@ -3647,14 +3651,14 @@ const byte *Mermaid_Mode0(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
   while (cmd_stream < cmd_stream_end) {
     uintptr_t cmd = *cmd_stream++;
     if (cmd >= 24) {
-      intptr_t new_dist = *off16_stream;
+      intptr_t new_dist = LoadUnaligned<uint16>(off16_stream);
       uintptr_t use_distance = (uintptr_t)(cmd >> 7) - 1;
       uintptr_t litlen = (cmd & 7);
       COPY_64_ADD(dst, lit_stream, &dst[recent_offs]);
       dst += litlen;
       lit_stream += litlen;
       recent_offs ^= use_distance & (recent_offs ^ -new_dist);
-      off16_stream = (uint16*)((uintptr_t)off16_stream + (use_distance & 2));
+      off16_stream += use_distance & 2;
       match = dst + recent_offs;
       COPY_64(dst, match);
       COPY_64(dst + 8, match + 8);
@@ -3682,7 +3686,7 @@ const byte *Mermaid_Mode0(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       if (length > 251) {
         if (src_end - length_stream < 3)
           return NULL;
-        length += (size_t)*(uint16*)(length_stream + 1) * 4;
+        length += (size_t)LoadUnaligned<uint16>(length_stream + 1) * 4;
         length_stream += 2;
       }
       length_stream += 1;
@@ -3708,7 +3712,7 @@ const byte *Mermaid_Mode0(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       if (length > 251) {
         if (src_end - length_stream < 3)
           return NULL;
-        length += (size_t)*(uint16*)(length_stream + 1) * 4;
+        length += (size_t)LoadUnaligned<uint16>(length_stream + 1) * 4;
         length_stream += 2;
       }
       length_stream += 1;
@@ -3716,7 +3720,8 @@ const byte *Mermaid_Mode0(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
 
       if (off16_stream == off16_stream_end)
         return NULL;
-      match = dst - *off16_stream++;
+      match = dst - LoadUnaligned<uint16>(off16_stream);
+      off16_stream += 2;
       recent_offs = (match - dst);
       do {
         COPY_64(dst, match);
@@ -3733,7 +3738,7 @@ const byte *Mermaid_Mode0(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       if (length > 251) {
         if (src_end - length_stream < 3)
           return NULL;
-        length += (size_t)*(uint16*)(length_stream + 1) * 4;
+        length += (size_t)LoadUnaligned<uint16>(length_stream + 1) * 4;
         length_stream += 2;
       }
       length_stream += 1;
@@ -3785,8 +3790,8 @@ const byte *Mermaid_Mode1(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
   const byte *length_stream = lz->length_stream;
   const byte *lit_stream = lz->lit_stream;
   const byte *lit_stream_end = lz->lit_stream_end;
-  const uint16 *off16_stream = lz->off16_stream;
-  const uint16 *off16_stream_end = lz->off16_stream_end;
+  const byte *off16_stream = lz->off16_stream;
+  const byte *off16_stream_end = lz->off16_stream_end;
   const uint32 *off32_stream = lz->off32_stream;
   const uint32 *off32_stream_end = lz->off32_stream_end;
   intptr_t recent_offs = *saved_dist;
@@ -3799,14 +3804,14 @@ const byte *Mermaid_Mode1(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
   while (cmd_stream < cmd_stream_end) {
     uintptr_t flag = *cmd_stream++;
     if (flag >= 24) {
-      intptr_t new_dist = *off16_stream;
+      intptr_t new_dist = LoadUnaligned<uint16>(off16_stream);
       uintptr_t use_distance = (uintptr_t)(flag >> 7) - 1;
       uintptr_t litlen = (flag & 7);
       COPY_64(dst, lit_stream);
       dst += litlen;
       lit_stream += litlen;
       recent_offs ^= use_distance & (recent_offs ^ -new_dist);
-      off16_stream = (uint16*)((uintptr_t)off16_stream + (use_distance & 2));
+      off16_stream += use_distance & 2;
       match = dst + recent_offs;
       COPY_64(dst, match);
       COPY_64(dst + 8, match + 8);
@@ -3834,7 +3839,7 @@ const byte *Mermaid_Mode1(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       if (length > 251) {
         if (src_end - length_stream < 3)
           return NULL;
-        length += (size_t)*(uint16*)(length_stream + 1) * 4;
+        length += (size_t)LoadUnaligned<uint16>(length_stream + 1) * 4;
         length_stream += 2;
       }
       length_stream += 1;
@@ -3860,7 +3865,7 @@ const byte *Mermaid_Mode1(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       if (length > 251) {
         if (src_end - length_stream < 3)
           return NULL;
-        length += (size_t)*(uint16*)(length_stream + 1) * 4;
+        length += (size_t)LoadUnaligned<uint16>(length_stream + 1) * 4;
         length_stream += 2;
       }
       length_stream += 1;
@@ -3868,7 +3873,8 @@ const byte *Mermaid_Mode1(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       
       if (off16_stream == off16_stream_end)
         return NULL;
-      match = dst - *off16_stream++;
+      match = dst - LoadUnaligned<uint16>(off16_stream);
+      off16_stream += 2;
       recent_offs = (match - dst);
       do {
         COPY_64(dst, match);
@@ -3885,7 +3891,7 @@ const byte *Mermaid_Mode1(byte *dst, size_t dst_size, byte *dst_ptr_end, byte *d
       if (length > 251) {
         if (src_end - length_stream < 3)
           return NULL;
-        length += (size_t)*(uint16*)(length_stream + 1) * 4;
+        length += (size_t)LoadUnaligned<uint16>(length_stream + 1) * 4;
         length_stream += 2;
       }
       length_stream += 1;
@@ -4047,7 +4053,7 @@ void Kraken_CopyWholeMatch(byte *dst, uint32 offset, size_t length) {
   byte *src = dst - offset;
   if (offset >= 8) {
     for (; i + 8 <= length; i += 8)
-      *(uint64*)(dst + i) = *(uint64*)(src + i);
+      StoreUnaligned<uint64>((dst + i), LoadUnaligned<uint64>(src + i));
   } 
   for (; i < length; i++)
     dst[i] = src[i];
